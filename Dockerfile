@@ -230,6 +230,18 @@ ENV SCHEDULER_STATE_DIR="/home/agent/.pi/scheduled"
 ENV SCHEDULER_CRONTAB_PATH="/home/agent/.pi/scheduled/scheduler.crontab"
 ENV PI_WEB_SESSIOND_SOCKET="/tmp/pi-web/sessiond.sock"
 
+# Route language and tool caches into /scratch because $HOME is mounted
+# read-only inside sandboxed Bash commands.
+ENV XDG_CACHE_HOME="/scratch/cache" \
+    GOPATH="/scratch/go" \
+    GOMODCACHE="/scratch/go/pkg/mod" \
+    GOCACHE="/scratch/go/cache" \
+    GOTOOLCHAIN="local" \
+    UV_CACHE_DIR="/scratch/uv-cache" \
+    PIP_CACHE_DIR="/scratch/pip-cache" \
+    npm_config_cache="/scratch/npm-cache"
+ENV PATH="/scratch/go/bin:${PATH}"
+
 # The agent is the only runtime user. Nothing here needs root: there is no
 # proxy, DNS, or privilege-dropping responsibility anywhere in this image.
 # Outbound policy is enforced per-Bash-command by pi-sandbox (bubblewrap).

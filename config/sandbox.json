@@ -18,7 +18,10 @@
       "*.huggingface.co",
       "*.hf.co",
       "arxiv.org",
-      "ntfy.sh"
+      "ntfy.sh",
+      "proxy.golang.org",
+      "sum.golang.org",
+      "storage.googleapis.com"
     ],
     "deniedDomains": [],
     "allowLocalBinding": false,
