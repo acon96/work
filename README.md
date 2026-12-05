@@ -43,7 +43,7 @@ graph TB
 | OS             | uid/gid 1001, no sudo, no root, `cap_drop: ALL`, `no-new-privileges`         | Privilege escalation and OS package installation                                                              |
 | Runtime        | Health probes verify bwrap can create sandboxes, plus Pi Web and supercronic liveness | Silent loss of the sandbox substrate: a node that breaks user namespaces turns the stack unhealthy |
 
-Trust model (changed by the Squid removal): network enforcement moved from "infrastructure the agent cannot bypass" (separate proxy container, internal-only networks) to "extension that must be correctly loaded" (pi-sandbox). The Pi process itself is not OS-sandboxed -- its model calls and fetch tools use the container's normal egress. Sandbox integrity is verified by the container healthcheck, and the policy files are baked into the image (root-owned pristine copies re-rendered at startup) and write-protected by both extensions. The equivalent Kubernetes controls are an unconfined seccomp/AppArmor posture for user namespaces on the node (`seccompProfile: Unconfined`, or `kernel.apparmor_restrict_unprivileged_userns=0`); the sandbox itself runs fully unprivileged (uid 1001, no capabilities) and `config/sandbox.json` selects `enableWeakerNestedSandbox`, the documented nested-container mode in which bubblewrap binds the container's existing `/proc` instead of remounting a fresh one that an unprivileged container would refuse. Nothing in the image edits an installed node module in place; the one local patch (Pi Web) is applied to a clean upstream checkout that is rebuilt in its own build stage.
+Trust model: network enforcement lives in an extension (pi-sandbox) rather than infrastructure the agent cannot bypass. The Pi process itself is not OS-sandboxed -- its model calls and fetch tools use the container's normal egress. Sandbox integrity is verified by the container healthcheck, and the policy files are baked into the image (root-owned pristine copies re-rendered at startup) and write-protected by both extensions. Sandbox integrity is verified by the container healthcheck, and the policy files are baked into the image (root-owned pristine copies re-rendered at startup) and write-protected by both extensions. The equivalent Kubernetes controls are an unconfined seccomp/AppArmor posture for user namespaces on the node (`seccompProfile: Unconfined`, or `kernel.apparmor_restrict_unprivileged_userns=0`); the sandbox itself runs fully unprivileged (uid 1001, no capabilities) and `config/sandbox.json` selects `enableWeakerNestedSandbox`, the documented nested-container mode in which bubblewrap binds the container's existing `/proc` instead of remounting a fresh one that an unprivileged container would refuse. Nothing in the image edits an installed node module in place; the one local patch (Pi Web) is applied to a clean upstream checkout that is rebuilt in its own build stage.
 
 ---
 
@@ -56,9 +56,7 @@ Trust model (changed by the Squid removal): network enforcement moved from "infr
 
 ### 1. Build the image
 
-One image is built: the agent (`work-sandbox`). pi-sandbox and its native helpers (bubblewrap, socat, ripgrep) are baked in.
-
-`package.json` overrides `@earendil-works/pi-codemode` to `1.0.4` for compatibility with Pi Coding Agent `1.0.4`. The agent's `^1.0.4` dependency range otherwise permits newer codemode releases that removed exports it requires. Re-evaluate this override when upgrading the agent. Dependency changes require rebuilding the image and recreating the container; restarting the existing container does not reinstall packages.
+One image is built: the agent (`work-sandbox`). pi-sandbox and its native helpers (bubblewrap, socat, ripgrep) are baked in. Dependency versions are pinned exactly in `package.json`; Go 1.27.4 (for building Go applications) comes from the official `golang:1.27.4-bookworm` image and uv-managed Pythons 3.13/3.14 are installed into the image. Dependency changes require rebuilding the image and recreating the container; restarting the existing container does not reinstall packages.
 
 Pi Web is rebuilt from upstream source because `patches/pi-web-request-storm.patch` is a source-level patch (TypeScript under `src/client` and `pi-web-plugins`) and the published tarball ships only compiled output. The `pi-web-build` stage clones the upstream tag named by the `@jmfederico/pi-web` pin in `package.json`, applies the patch with `git apply`, runs `npm ci && npm run build`, and the main stage then replaces `node_modules/@jmfederico/pi-web/dist` with that build, before the custom plugins are compiled into `dist/pi-web-plugins`. Nothing else about the package changes, so the swap keeps the published version's metadata and dependencies, and the build fails if the replaced dist does not belong to the pinned version or does not carry the patch. Upgrading Pi Web means bumping the pin in `package.json` and re-checking the patch against the new tag (`git apply --check` in a clean checkout of it); the stage picks the new tag up on its own.
 
@@ -149,8 +147,6 @@ Pi Web provides a browser-based interface for interacting with the agent:
 
 Chat history and session data persist in the `.pi/agent/sessions` directory on the host, bind-mounted into the container. The `work` container publishes the Pi Web port on the host loopback only; do not widen `PI_WEB_BIND_ADDRESS` -- pi-web itself is not a permission boundary, tool gating is.
 
-Use `/tools state` to see available tools, `/tools toggle <name>` to enable/disable tools, and other extension commands as needed.
-
 #### Optional: llama-swap
 
 llama-swap is external by default. A local service is optional and disabled by default:
@@ -173,7 +169,7 @@ When `LLAMA_SWAP_URL` names a **remote** host, add it to `config/sandbox.json` -
 Docker healthchecks verify that all critical services are running:
 
 **Work Container** (checked every 30s):
-- ✅ bwrap can create a sandbox (`bwrap --ro-bind / / --unshare-all --share-net true`) -- if this fails, pi-sandbox is silently degraded and the stack is UNHEALTHY
+- ✅ bwrap can create a sandbox (a `--unshare-all --share-net --unshare-pid --unshare-user` invocation with the container's `/proc` bound in) -- if this fails, pi-sandbox is silently degraded and the stack is UNHEALTHY
 - ✅ Pi Web session daemon socket exists and answers `/health`
 - ✅ Pi Web server listening on port 8504
 - ✅ Supercronic scheduler process running
@@ -211,8 +207,8 @@ In Kubernetes, the liveness probe restarts the failed container. Docker Compose 
 | `SEARXNG_BASE_URL`    | `http://searxng:8080` | SearXNG endpoint for pi-web-access `web_search`; set to an external instance to skip the local one |
 | `PROXY_ALLOWLIST`     | --                      | Comma-separated domains merged into the pi-sandbox baseline at startup (legacy name kept for continuity) |
 | `SSRF_ALLOW_RANGES`   | --                      | Comma-separated CIDRs appended to the pi-web-access SSRF allow-ranges at startup (only needed for private-IP fetch targets) |
-| `LLAMA_SWAP_URL`      | `https://ai.example.com` | llama-swap URL for dynamic model discovery; a local service name is reached directly     |
-| `PI_TITLE_MODEL`      | `llama-swap/little-titles` | Model used to generate session titles                                               |
+| `LLAMA_SWAP_URL`      | --                      | llama-swap URL for dynamic model discovery; set to the local service (`http://llama-swap:8080`) with `--profile llama-swap`, or an external URL |
+| `PI_TITLE_MODEL`      | --                      | Optional `<provider>/<model>` used by the chat-titles extension to auto-name new sessions; when unset, sessions are not auto-titled |
 | `PI_SANDBOX_CONFIG`   | `/home/agent/.pi/agent/sandbox.json` | Path the system-prompt extension reads to describe the active sandbox policy |
 | `GIT_SECRET_DIR`      | `./secrets/git`       | Host directory mounted read-only at `/etc/secrets/git`                                  |
 | `WIKI_SECRET_DIR`     | `./secrets/wiki`      | Host directory mounted read-only at `/etc/secrets/wiki`                                 |
@@ -253,7 +249,7 @@ SearXNG configuration file.  Defines enabled search engines, safe-search level, 
 
 ### config/llama-swap.yml
 
-llama-swap configuration file. Defines health check timeouts, log levels, server macros, and context-length shortcuts. Mounted read-only into the local llama-swap container when running with `--profile local-services`.
+llama-swap configuration file. Defines health check timeouts, log levels, server macros, and context-length shortcuts. Mounted read-only into the local llama-swap container when running with `--profile llama-swap`.
 
 ### config/agent.gitconfig
 
@@ -265,24 +261,24 @@ Default git configuration for the `agent` user.  Copied into the container at `/
 
 ### Local extensions (bundled)
 
-| Extension        | File                         | Purpose                                                                                                          |
-|------------------|------------------------------|------------------------------------------------------------------------------------------------------------------|
-| `pi-system-prompt` | `extensions/system-prompt.ts` | Injects sandbox environment details (active pi-sandbox allowlist, permission gates) into the agent system prompt |
-| `pi-tools`         | `extensions/tools.ts`         | `/tools` command; runtime enable/disable of individual tools; persists selection                                  |
-| `pi-scheduler`     | `extensions/scheduler.ts`     | `/task` command and tool; manage scheduled tasks via supercronic (cron for containers); persists to crontab file  |
-| `pi-todo`          | `extensions/todo.ts`          | `todo` tool; persistent todo list (add / complete / delete / list)                                               |
-| `pi-llama-swap`    | `extensions/llama-swap.ts`    | Llama-swap dynamic model discovery; field mapping from llama-swap metadata to pi model config                    |
-| `pi-superagent`    | `extensions/superagent.ts`    | Weak-model-gathers, strong-model-plans hybrid; single strong-model call for strategic planning                   |
+| Extension        | Directory                          | Purpose                                                                                                          |
+|------------------|------------------------------------|-------------------------------------------------------------------------------------------------------------------|
+| `system-prompt`  | `extensions/system-prompt/`        | Injects sandbox environment details (active pi-sandbox allowlist, permission gates) into the agent system prompt |
+| `scheduler`      | `extensions/scheduler/`            | `/task` command and `scheduler_task` tool; manage scheduled tasks via supercronic (cron for containers); persists to crontab file |
+| `todo`           | `extensions/todo/`                 | `todo` tool; persistent todo list (add / complete / delete / list)                                               |
+| `llama-swap`     | `extensions/llama-swap/`           | Llama-swap dynamic model discovery; field mapping from llama-swap metadata to pi model config                    |
+| `superagent`     | `extensions/superagent/`           | `superagent_plan` tool; weak-model-gathers, strong-model-plans hybrid; single strong-model call for strategic planning |
+| `chat-titles`    | `extensions/chat-titles/`          | Auto-names new sessions from their first prompt using `PI_TITLE_MODEL` (disabled when unset)                      |
 
 ### Off-the-shelf extensions (loaded via `package.json` dependencies + `packages` in settings)
 
 | Extension                        | Pinned Version | Purpose                                         |
 |----------------------------------|----------------|-------------------------------------------------|
-| `@earendil-works/pi-coding-agent` | `1.0.4`        | Pi Coding Agent core (SDK + runtime), pi 1.x    |
-| `@jmfederico/pi-web`             | `1.202610.1`   | Web UI and session daemon (pi 1.x peers)        |
-| `pi-sandbox`                       | `0.7.1`        | bubblewrap sandboxing of Bash: network + filesystem policy, nested-container mode (pi 1.x) |
-| `@gotgenes/pi-permission-system` | `39.1.0`       | allow/ask/deny gates on tools and paths, human prompts only (pi 1.x) |
-| `pi-web-access`                  | `0.36.0`       | `web_search`, `fetch_content`, `get_search_content`, `source_check`; SearXNG-first, built-in SSRF guard (pi 1.x) |
+| `@earendil-works/pi-coding-agent` | `1.8.0`        | Pi Coding Agent core (SDK + runtime), pi 1.x    |
+| `@jmfederico/pi-web`             | `1.202612.1`   | Web UI and session daemon (pi 1.x peers)        |
+| `pi-sandbox`                       | `0.9.0`        | bubblewrap sandboxing of Bash: network + filesystem policy, nested-container mode (pi 1.x) |
+| `@gotgenes/pi-permission-system` | `46.1.1`       | allow/ask/deny gates on tools and paths, human prompts only (pi 1.x) |
+| `pi-web-access`                  | `0.48.0`       | `web_search`, `fetch_content`, `get_search_content`, `source_check`; SearXNG-first, built-in SSRF guard (pi 1.x) |
 
 ### Commands
 
@@ -290,18 +286,13 @@ Custom commands provided by local extensions:
 
 | Command       | Extension         | Usage                                       | Description                                                    |
 |---------------|-------------------|---------------------------------------------|----------------------------------------------------------------|
-| `/tools`      | `pi-tools`        | `/tools state`                              | Show all tools and their enabled/disabled state                |
-|               |                   | `/tools toggle <name>`                      | Toggle a specific tool on or off                               |
-|               |                   | `/tools set <name1,name2,...>`              | Enable only the specified tools, disable all others            |
-| `/task`       | `pi-scheduler`    | `/task schedule <name> <prompt> [interval]` | Create a scheduled task (interval: 5m, 2h, 1d, or cron syntax) |
+| `/task`       | `scheduler`       | `/task schedule <name> <prompt> [interval]` | Create a scheduled task (interval: 5m, 2h, 1d, or cron syntax) |
 |               |                   | `/task list`                                | Show all scheduled tasks                                       |
 |               |                   | `/task delete <name>`                       | Remove a scheduled task                                        |
-| `/superagent` | `pi-superagent`   | `/superagent models`                        | List all available models for planning                         |
-|               |                   | `/superagent providers`                     | List configured providers and auth status                      |
 
 ### Session persistence
 
-Compose persists session, Pi Web, and scheduler state in the `work-sessions`, `work-web`, and `work-scheduled` named volumes. Global settings and models remain image-owned, matching the Kubernetes deployment. Kubernetes mounts the three state directories from dedicated PVC subpaths.
+Compose persists session, Pi Web, and scheduler state via bind mounts of the `.pi/agent/sessions`, `.pi/web`, and `.pi/scheduled` directories. Global settings (`settings.json`, `models.json`) are bind-mounted from the repository and otherwise image-owned, matching the Kubernetes deployment. Kubernetes mounts the three state directories from dedicated PVC subpaths.
 
 ### Scheduler
 
@@ -349,7 +340,7 @@ scheduler_task({
   action: "schedule",
   name: "notification-check",
   promptFile: "tasks/check_and_notify.md",
-  skills: ["notify", "scheduled-tasks"],
+  skills: ["notify", "superagent"],
   ephemeralSession: true,
   interval: "1h"
 })
@@ -404,6 +395,8 @@ Skills are loaded from `skills/` (declared in `package.json` → `pi.skills`) an
 |------------------|------------------------|--------------------------------------------------------------------------------|
 | `notify`         | `skills/notify/`       | Send push notifications via ntfy.sh for background-triggered events            |
 | `superagent`     | `skills/superagent/`   | Guide for invoking the superagent planning workflow with strong models         |
+| `wiki-js`        | `skills/wiki-js/`      | Manage a Wiki.js instance through the `manage_wiki.py` unified CLI script       |
+| `pi-harness`     | `skills/pi-harness/`   | Reference map of pi.dev harness behavior, extension development, and SDK usage |
 
 ---
 
@@ -422,7 +415,7 @@ The human-in-the-loop step happens *before* the command runs, and it is a static
 - A host reached indirectly -- an HTTP redirect, a bare IP address, a remote address inside a config file or installer -- is invisible to that scan, so it never prompts, and the proxy simply drops the connection.
 - A command that never names a URL never prompts, even if what it runs makes connections.
 
-So the baseline is the actual policy and the prompt is a convenience for the common case. Design accordingly: put everything scheduled, headless, or high-frequency into `allowedDomains`, and treat an unlisted destination as unreachable. This is the replacement for the old open-GET ("mode B") convenience; the equivalent here is an explicit policy edit plus a restart.
+So the baseline is the actual policy and the prompt is a convenience for the common case. Design accordingly: put everything scheduled, headless, or high-frequency into `allowedDomains`, and treat an unlisted destination as unreachable. Changing the baseline is an explicit policy edit plus a restart.
 
 Filesystem side of the same jail:
 
@@ -453,7 +446,7 @@ pi-permission-system is the second gate and the only reviewer in this stack is t
 
 ### Residual trust
 
-Squid's removal moved enforcement from infrastructure to a pi extension:
+Because network and tool enforcement live in Pi extensions rather than infrastructure, their failure modes are:
 
 - If pi-sandbox fails to load, Bash runs unsandboxed. Mitigations: the policy files are baked in and re-rendered read-only at startup, and the stack should be treated as unhealthy if the sandbox substrate is missing (the healthcheck probes bubblewrap directly).
 - The Pi process itself (model calls, fetch tools, extensions) is not OS-sandboxed and has normal container egress.
