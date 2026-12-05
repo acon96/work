@@ -85,6 +85,13 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 RUN uv python install 3.13 --default && which python3
 RUN uv python install 3.14
 
+# Install Go for building Go applications. Copied from the official golang
+# image (the toolchain is self-contained under /usr/local/go) so the version
+# is pinned by the tag and no extra download happens in this stage. Go is
+# root-owned but world-readable/executable, so the agent user can use it.
+COPY --from=golang:1.27.4-bookworm /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
+
 # Install supercronic (cron for containers)
 ARG SUPERCRONIC_VERSION=0.2.33
 ARG SUPERCRONIC_SHA1SUM=71b0d58cc53f6bd72cf2f293e09e294b79c666d8
@@ -140,12 +147,7 @@ RUN mkdir -p /workspace && chown agent:agent /workspace \
 # pi will auto-discover these via the "packages" array in .pi/settings.json.
 WORKDIR /app
 COPY package.json /app/package.json
-# --legacy-peer-deps: pi-sandbox still declares peerOptional
-# @earendil-works/pi-coding-agent@^0.80.0 (stale metadata published with
-# 0.7.1) while this image pins the 1.x agent every other extension requires.
-# The package's own imports resolve fine against 1.0.4; only its peer range is
-# behind, so the conflict is metadata, not a real incompatibility.
-RUN npm install --omit=dev --legacy-peer-deps 2>&1
+RUN npm install --omit=dev --no-audit --no-fund 2>&1
 # Swap the published pi-web build for the patched one built in the first stage.
 # Only dist is replaced: package.json and the package's installed dependencies
 # stay the published ones, which is the same version the patched dist was
@@ -196,7 +198,7 @@ COPY skills/ /home/agent/.pi/agent/skills/
 # -- Compile custom pi-web plugins from TypeScript ------------------------
 # Install TypeScript as a build dependency (dev-only, not needed at runtime).
 RUN --mount=type=cache,target=/root/.npm \
-    npm install --no-save --omit=dev --legacy-peer-deps typescript 2>&1
+    npm install --no-save --omit=dev typescript 2>&1
 
 # Copy the build script and plugin sources, then compile.
 COPY scripts/build-plugins.sh /usr/local/bin/build-plugins

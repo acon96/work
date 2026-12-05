@@ -171,7 +171,7 @@ The `agent-net` subnet is pinned so the SearXNG address in `config/web-search.js
 
 This image uses `pi-sandbox` (carderne/pi-sandbox, config at `~/.pi/agent/sandbox.json`, project override `<cwd>/.pi/sandbox.json`). It is a different package from `@erichll/pi-sandbox` (config at `~/.pi/agent/extensions/pi-sandbox/config.json`), which this repo used before: different config schema, different path, different prompt semantics, and no nested-container knob. Docs and issues for one do not describe the other; check `package.json` before trusting anything written about "pi-sandbox".
 
-- `npm install` needs `--legacy-peer-deps` (both installs in the Dockerfile): pi-sandbox publishes `peerOptional @earendil-works/pi-coding-agent@^0.80.0`, which conflicts with the 1.x agent this image pins. The conflict is stale published metadata -- the package's imports resolve fine against 1.x -- so keep the flag until upstream widens the range rather than downgrading the agent.
+- `npm install` works without `--legacy-peer-deps` as of pi-sandbox 0.9.0: upstream widened its `peerOptional @earendil-works/pi-coding-agent` range to `^1.5.2`, which the agent this image pins satisfies. If a future package release narrows it again, reintroduce the flag rather than downgrading the agent.
 
 ### Patch upstream code by rebuilding, never by mutating node_modules
 

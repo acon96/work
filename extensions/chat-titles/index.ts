@@ -86,6 +86,7 @@ export default function registerAutoTitle(pi: ExtensionAPI): void {
 
   pi.on("before_agent_start", (event, ctx) => {
     if (attempted || pi.getSessionName()) return;
+    if (event.messageType !== "user") return;
     const prompt = event.prompt.trim();
     if (!prompt) return;
     attempted = true;

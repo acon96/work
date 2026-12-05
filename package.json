@@ -23,10 +23,10 @@
     ]
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.4.0",
-    "@gotgenes/pi-permission-system": "42.0.0",
-    "@jmfederico/pi-web": "1.202611.3",
-    "pi-sandbox": "0.7.3",
-    "pi-web-access": "0.46.0"
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@gotgenes/pi-permission-system": "46.1.1",
+    "@jmfederico/pi-web": "1.202612.1",
+    "pi-sandbox": "0.9.0",
+    "pi-web-access": "0.48.0"
   }
 }
