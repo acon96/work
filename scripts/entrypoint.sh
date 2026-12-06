@@ -119,6 +119,14 @@ if [ -n "${SSRF_ALLOW_RANGES:-}" ]; then
     mv "$tmp" "$WEB_SEARCH_CONFIG"
 fi
 
+# Ghidra fails to start if the scratch directory is not writable
+REA_SCRATCH="${REA_SCRATCH_DIR:-/scratch/rea}"
+if mkdir -p "$REA_SCRATCH" 2>/dev/null && chmod +w "$REA_SCRATCH" 2>/dev/null; then
+    log "REA scratch directory ready at $REA_SCRATCH"
+else
+    log "WARNING: REA scratch directory $REA_SCRATCH cannot be created; REA will fail to start Ghidra"
+fi
+
 # -- pi-web: keep the bundled relays package disabled ----------------------------
 # pi-web sessiond auto-installs "known" Pi packages (currently
 # @jmfederico/pi-relay) from its own tarball into the agent profile at startup,
