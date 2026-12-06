@@ -100,6 +100,46 @@ RUN curl -fsSLO "https://github.com/aptible/supercronic/releases/download/v${SUP
  && chmod +x supercronic-linux-amd64 \
  && mv supercronic-linux-amd64 /usr/local/bin/supercronic
 
+# -- reverse-engineering engines ------------------------------------------------
+# Headless Ghidra and the JDK it requires, for REA's native-binary provider
+# (see the REA section further down for the MCP registration). Nothing here
+# needs a display: only support/analyzeHeadless is ever run.
+#
+# Ghidra 12.2 pins application.java.min=25 in Ghidra/application.properties, so
+# the JDK major is not a preference. REA compiles its in-Ghidra bridge against
+# that release line and rejects 12.1.x, so both versions move together: REA's
+# verified version, Ghidra's exact PUBLIC build of it, and its published digest.
+#
+# The decompiler REA drives is the native one Ghidra ships for linux_x86_64 and
+# win_x86_64 only, so this toolchain is amd64-only: an arm64 build would have to
+# compile the decompiler itself, and the x64 JDK would not even execute.
+ARG TEMURIN_VERSION=jdk-25.0.5.1+2
+ARG TEMURIN_FILE=OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz
+ARG TEMURIN_SHA256=760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0
+ARG GHIDRA_VERSION=12.2
+ARG GHIDRA_BUILD=20261016
+ARG GHIDRA_SHA256=2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67
+RUN curl -fsSL -o /tmp/jdk.tar.gz \
+      "https://github.com/adoptium/temurin25-binaries/releases/download/${TEMURIN_VERSION}/${TEMURIN_FILE}" \
+ && echo "${TEMURIN_SHA256}  /tmp/jdk.tar.gz" | sha256sum -c - \
+ && mkdir -p /opt/java \
+ && tar -xzf /tmp/jdk.tar.gz -C /opt/java --strip-components=1 \
+ && rm /tmp/jdk.tar.gz \
+ && curl -fsSL -o /tmp/ghidra.zip \
+      "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_${GHIDRA_BUILD}.zip" \
+ && echo "${GHIDRA_SHA256}  /tmp/ghidra.zip" | sha256sum -c - \
+ && mkdir -p /opt/ghidra \
+ && unzip -q /tmp/ghidra.zip -d /opt/ghidra \
+ && rm /tmp/ghidra.zip \
+ && rm -rf "/opt/ghidra/ghidra_${GHIDRA_VERSION}_PUBLIC/GhidraDocs" \
+ && chmod -R a+rX /opt/java /opt/ghidra
+# JAVA_HOME is what Ghidra's launcher resolves first, and java/javac on PATH is
+# what REA probes to confirm the JDK is full rather than a JRE. The install
+# stays root-owned and world-readable: Ghidra writes only under $HOME.
+ENV JAVA_HOME=/opt/java
+ENV GHIDRA_INSTALL_DIR=/opt/ghidra/ghidra_${GHIDRA_VERSION}_PUBLIC
+ENV PATH="/opt/java/bin:${PATH}"
+
 # -- users ---------------------------------------------------------------------
 # The node:24-slim image already has a `node` user (uid 1000).
 # We use uid 1001 for the agent user - the sole runtime user, and the user the
@@ -126,6 +166,9 @@ COPY config/web-search.json                /home/agent/.pi/agent/web-search.json
 # configs from these at startup (idempotent env-var merges, and sandboxed
 # commands cannot rewrite the source of truth).
 COPY config/sandbox.json                   config/pi-permission-system-config.json config/web-search.json /etc/work/policies/
+# Pi's MCP registrations ship the same way: root-owned and read-only, because
+# they decide which servers the agent is allowed to talk to.
+COPY config/pi-mcp.json                    /home/agent/.pi/agent/mcp.json
 COPY config/agent.gitconfig        /home/agent/.gitconfig
 COPY scripts/scheduler-run.sh      /usr/local/bin/scheduler-run
 COPY scripts/entrypoint.sh         /entrypoint.sh
@@ -145,8 +188,13 @@ RUN mkdir -p /workspace && chown agent:agent /workspace \
 # -- pi extensions (pinned npm packages) --------------------------------------
 # Copy package.json and install off-the-shelf extensions.
 # pi will auto-discover these via the "packages" array in .pi/settings.json.
+# The lockfile comes too: the install is only reproducible with it. REA ships
+# its engine tree as bundled dependencies inside its published tarball, so the
+# install unpacks it in place and nothing is fetched separately. REA is
+# deliberately absent from settings.json packages: it is not a Pi extension, it
+# connects as the MCP server registered in config/pi-mcp.json.
+COPY package.json package-lock.json /app/
 WORKDIR /app
-COPY package.json /app/package.json
 RUN npm install --omit=dev --no-audit --no-fund 2>&1
 # Swap the published pi-web build for the patched one built in the first stage.
 # Only dist is replaced: package.json and the package's installed dependencies
@@ -177,7 +225,7 @@ RUN rm -rf /app/node_modules/@jmfederico/pi-web/dist/pi-packages/relays
 # bwrap for a fresh procfs an unprivileged container would refuse. Sandboxed
 # Bash can therefore see this container's process table; the outer container is
 # the security boundary that matters.
-# Expose all npm-installed binaries (pi, pi-web-server, pi-web-sessiond, etc.)
+# Expose all npm-installed binaries (pi, pi-web-server, pi-web-sessiond, rea, etc.)
 ENV PATH="/app/node_modules/.bin:${PATH}"
 
 # -- pi directory structure ---------------------------------------------------
@@ -224,6 +272,25 @@ COPY .pi/agent/models.json /home/agent/.pi/agent/models.json
 COPY .pi/agent/SYSTEM.md /home/agent/.pi/agent/SYSTEM.md
 RUN chown agent:agent /home/agent/.pi/agent/SYSTEM.md
 
+# -- REA (reverse engineering) -------------------------------------------------
+# REA connects to Pi as a stdio MCP server registered in config/pi-mcp.json,
+# copied with the read-only configs above (like SYSTEM.md, it is not bind
+# mounted, so the toolchain travels with the image). Pi re-reads it on /reload
+# or a session restart; `pi mcp list` and /mcp show the connection.
+#
+# The skill is REA's own, copied out of the pinned package so it cannot drift
+# from the server the same tree runs; ~/.pi/agent/skills is auto-discovered.
+RUN cp -r /app/node_modules/rea-agents/skills/reverse-engineer-anything \
+          /home/agent/.pi/agent/skills/reverse-engineer-anything
+
+# REA's persistent Ghidra state (its checkpoint store) lives under $HOME on a
+# dedicated mount. The directory is created here so a deployment without that
+# mount still has a working store; the entrypoint prepares it with the privacy
+# REA asks for. Ghidra's throwaway per-analysis state goes to /scratch instead
+# (see the runtime paths below).
+RUN mkdir -p /home/agent/rea \
+ && chown -R agent:agent /home/agent/rea /home/agent/.pi/agent/skills
+
 # Set default env vars
 ENV PI_WEB_DATA_DIR="/home/agent/.pi/web"
 ENV SCHEDULER_STATE_DIR="/home/agent/.pi/scheduled"
@@ -241,6 +308,26 @@ ENV XDG_CACHE_HOME="/scratch/cache" \
     PIP_CACHE_DIR="/scratch/pip-cache" \
     npm_config_cache="/scratch/npm-cache"
 ENV PATH="/scratch/go/bin:${PATH}"
+
+# -- REA runtime paths ---------------------------------------------------------
+# REA builds each Ghidra analysis inside a private directory it creates under
+# the MCP server's temp directory, which config/pi-mcp.json points at
+# REA_SCRATCH_DIR: /scratch, the same throwaway tmpfs the language and tool
+# caches already use. Nothing there survives a container restart, which is the
+# point -- the work worth keeping is the checkpoint store under
+# REA_CHECKPOINT_DIR. The path must not contain a dot-prefixed element, because
+# Ghidra refuses to load its plugin cache from one. The entrypoint creates the
+# directory: REA makes its per-session root inside it with mkdtemp and will not
+# create the parent itself.
+#
+# Ghidra's headless JVM heap: 2G is Ghidra's own default and enough for small
+# targets. Raise it for large binaries, and keep it below the memory the
+# container is actually given (the JVM fails to start if it cannot reserve it).
+# /scratch is memory-backed as well, so a big analysis and its heap are both
+# charged against the container's memory limit.
+ENV REA_SCRATCH_DIR="/scratch/rea"
+ENV REA_CHECKPOINT_DIR="/home/agent/rea/ghidra-checkpoints"
+ENV GHIDRA_HEADLESS_MAXMEM="2G"
 
 # The agent is the only runtime user. Nothing here needs root: there is no
 # proxy, DNS, or privilege-dropping responsibility anywhere in this image.

@@ -27,6 +27,7 @@
     "@gotgenes/pi-permission-system": "46.1.1",
     "@jmfederico/pi-web": "1.202612.1",
     "pi-sandbox": "0.9.0",
-    "pi-web-access": "0.48.0"
+    "pi-web-access": "0.48.0",
+    "rea-agents": "7.0.0"
   }
 }

@@ -50,7 +50,10 @@ services:
         target: /workspace
       # Stable agent-writable temp space (pi-sandbox allowWrite entry /scratch).
       # tmpfs: nothing written here reaches disk, and it is empty on every
-      # container start. Kubernetes equivalent: emptyDir { medium: Memory }.
+      # container start. Ghidra's per-analysis scratch (REA_SCRATCH_DIR) lives
+      # here too, so size it for the biggest binary expected: everything on this
+      # mount is charged against the container's memory limit.
+      # Kubernetes equivalent: emptyDir { medium: Memory }.
       - type: tmpfs
         target: /scratch
         tmpfs:
@@ -67,6 +70,20 @@ services:
       - type: bind
         source: .pi/agent/sessions
         target: /home/agent/.pi/agent/sessions
+      # REA's persistent Ghidra state: the analyses and annotations the agent
+      # accumulates per target, restored whenever the same binary is reopened.
+      # A named volume rather than a host bind mount because REA writes one
+      # private 0700 directory per target into this store and refuses any it does
+      # not own, so the store must be writable by uid 1001. A volume is seeded
+      # from the image directory and keeps that ownership; a host directory's
+      # ownership on macOS depends on Docker Desktop's file-sharing mode. If it
+      # must be host-visible, bind-mount .pi/agent/rea here instead and confirm
+      # it lands writable by uid 1001. Ghidra's scratch state is deliberately not
+      # persisted here: REA builds it per target under /scratch/rea and removes
+      # it when the target is closed.
+      - type: volume
+        source: rea-ghidra-state
+        target: /home/agent/rea
       # Persistent scheduler state (separate from sessions)
       - type: bind
         source: .pi/scheduled
@@ -109,6 +126,12 @@ services:
       # Pi Web web server bind host. Must be 0.0.0.0 inside the container so
       # the published port can reach it.
       PI_WEB_HOST: ${PI_WEB_HOST:-0.0.0.0}
+      # REA/Ghidra: the persistent checkpoint store, the throwaway directory REA
+      # builds Ghidra analyses in, and the headless JVM heap. The tool-family
+      # scope lives in config/pi-mcp.json (baked, not mounted).
+      REA_CHECKPOINT_DIR: ${REA_CHECKPOINT_DIR:-/home/agent/rea/ghidra-checkpoints}
+      REA_SCRATCH_DIR: ${REA_SCRATCH_DIR:-/scratch/rea}
+      GHIDRA_HEADLESS_MAXMEM: ${GHIDRA_HEADLESS_MAXMEM:-2G}
 
     # -- security -------------------------------------------------------------
     # The image default user is already uid 1001; stated here so the boundary is
@@ -199,4 +222,7 @@ volumes:
   searxng-data:
     driver: local
   llama-slot-cache:
+    driver: local
+  # REA's Ghidra checkpoint store (the agent's accumulated analyses).
+  rea-ghidra-state:
     driver: local

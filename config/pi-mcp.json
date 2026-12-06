@@ -1,0 +1,20 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "rea": {
+      "command": "/usr/local/bin/node",
+      "args": ["/app/node_modules/rea-agents/scripts/rea.mjs", "mcp"],
+      "timeout": 480,
+      "description": "REA reverse engineering: open a native binary, managed package, or capture with open_binary/binary_session, then search strings, decompile procedures, walk xrefs, and trace features. Native decompilation runs through the image's headless Ghidra.",
+      "env": {
+        "TMPDIR": "${REA_SCRATCH_DIR}",
+        "JAVA_HOME": "${JAVA_HOME}",
+        "GHIDRA_INSTALL_DIR": "${GHIDRA_INSTALL_DIR}",
+        "GHIDRA_HEADLESS_MAXMEM": "${GHIDRA_HEADLESS_MAXMEM}",
+        "REA_ANALYSIS_PROVIDER": "ghidra",
+        "REA_GHIDRA_CHECKPOINT_DIR": "${REA_CHECKPOINT_DIR}",
+        "REA_MCP_TOOL_FAMILIES": "session,direct,enhanced,native,artifact,managed,firmware,uefi"
+      }
+    }
+  }
+}

@@ -24,12 +24,14 @@
       "~/.pi/agent/extensions/pi-permission-system/config.json": "deny",
       "~/.pi/agent/web-search.json": "deny",
       "~/.pi/agent/settings.json": "deny",
-      "~/.pi/agent/models.json": "deny"
+      "~/.pi/agent/models.json": "deny",
+      "~/.pi/agent/mcp.json": "deny"
     },
     "mcp": { 
       "*": "ask",
       "mcp_status": "allow",
-      "mcp_list": "allow"
+      "mcp_list": "allow",
+      "rea": "allow"
     },
     "bash": {
       "*": "allow",

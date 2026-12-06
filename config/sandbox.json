@@ -35,7 +35,8 @@
     "denyRead": [
       "/home/agent/.pi/agent/auth.json",
       "/home/agent/.git-credentials",
-      "/home/agent/.ssh"
+      "/home/agent/.ssh",
+      "/home/agent/rea"
     ],
     "allowRead": ["/**"],
     "allowWrite": [".", "/scratch"],
@@ -44,6 +45,7 @@
       "/home/agent/.pi/agent/sandbox.json",
       "/home/agent/.pi/agent/settings.json",
       "/home/agent/.pi/agent/models.json",
+      "/home/agent/.pi/agent/mcp.json",
       "/home/agent/.pi/agent/web-search.json",
       "/home/agent/.pi/agent/extensions",
       "/app/node_modules"

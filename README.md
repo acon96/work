@@ -218,6 +218,9 @@ In Kubernetes, the liveness probe restarts the failed container. Docker Compose 
 | `GIT_CREDENTIAL_PATH` | —                     | Optional repo/path scope; enables `credential.useHttpPath=true`                           |
 | `GIT_CREDENTIAL_USERNAME` | —                | Username for a single git HTTPS credential entry                                          |
 | `GIT_CREDENTIAL_PASSWORD` | —                | Password or PAT for a single git HTTPS credential entry                                   |
+| `REA_CHECKPOINT_DIR`  | `/home/agent/rea/ghidra-checkpoints` | Where REA keeps the Ghidra analyses it owns; the persistent Ghidra state, so its parent is a required mount |
+| `REA_SCRATCH_DIR`   | `/scratch/rea` | Directory REA builds Ghidra's throwaway per-analysis state in; must contain no dot-prefixed path element and must be creatable at startup |
+| `GHIDRA_HEADLESS_MAXMEM` | `2G`        | Heap cap for Ghidra's headless JVM; raise for large binaries, keep below the container's memory limit |
 | `ANTHROPIC_API_KEY`   | —                     | Anthropic API key                                                                       |
 | `OPENAI_API_KEY`      | —                     | OpenAI API key                                                                          |
 
@@ -242,6 +245,10 @@ pi-permission-system policy. Baked into the image at `~/.pi/agent/extensions/pi-
 ### config/web-search.json
 
 pi-web-access policy. Baked into the image at `~/.pi/agent/web-search.json`. `webSearch.allowedProviders: ["searxng"]` pins search to the configured SearXNG endpoint (`SEARXNG_BASE_URL`) with no fallback to hosted search providers. `ssrf.allowRanges` exempts only the internal SearXNG container address (`172.28.0.10/32`, pinned in docker-compose.yml) from the SSRF guard, which otherwise blocks loopback and private targets for `fetch_content`. On Kubernetes with a public SearXNG endpoint no range is needed; if the endpoint resolves to a private address, pass it via the `SSRF_ALLOW_RANGES` env var (comma-separated CIDRs, appended at startup).
+
+### config/pi-mcp.json
+
+Pi's MCP registrations, baked read-only to `/home/agent/.pi/agent/mcp.json` (the only server here is REA; see "Reverse engineering (REA + Ghidra)"). It is baked and added to pi-sandbox's `denyWrite` and pi-permission-system's `path_write` deny list, so a session cannot register or reconfigure servers from inside the sandbox. `${VAR}` values in it are substituted from the container environment, and Pi fails to start a server whose substitution is missing -- every referenced variable is set as an image `ENV`, which is what keeps them deployment-time knobs.
 
 ### config/searxng-settings.yml
 
@@ -292,7 +299,7 @@ Custom commands provided by local extensions:
 
 ### Session persistence
 
-Compose persists session, Pi Web, and scheduler state via bind mounts of the `.pi/agent/sessions`, `.pi/web`, and `.pi/scheduled` directories. Global settings (`settings.json`, `models.json`) are bind-mounted from the repository and otherwise image-owned, matching the Kubernetes deployment. Kubernetes mounts the three state directories from dedicated PVC subpaths.
+Compose persists session, Pi Web, and scheduler state via bind mounts of the `.pi/agent/sessions`, `.pi/web`, and `.pi/scheduled` directories, and REA's Ghidra checkpoint store in the named `rea-ghidra-state` volume (it must be uid 1001-owned and private, which a host bind mount cannot guarantee on macOS). Global settings (`settings.json`, `models.json`) are bind-mounted from the repository and otherwise image-owned, matching the Kubernetes deployment. Kubernetes mounts the three state directories from dedicated PVC subpaths; the checkpoint store needs its own writable volume mounted at `/home/agent/rea`.
 
 ### Scheduler
 
@@ -400,6 +407,51 @@ Skills are loaded from `skills/` (declared in `package.json` → `pi.skills`) an
 
 ---
 
+## Reverse engineering (REA + Ghidra)
+
+The image ships a complete native-reverse-engineering stack that the agent drives over MCP:
+
+| Component | Version | Location |
+|---|---|---|
+| `rea-agents` | `7.0.0` (pinned in `package.json`) | `/app/node_modules/rea-agents` (started as `node .../scripts/rea.mjs mcp`) |
+| Eclipse Ghidra (headless) | `12.2` | `/opt/ghidra` (`GHIDRA_INSTALL_DIR`) |
+| Eclipse Temurin JDK | `25.0.5+2` | `/opt/java` (`JAVA_HOME`) |
+
+Versions are coupled: REA 7.0.0 only admits Ghidra 12.2 (`12.1.x` cannot compile its bridge) and a full JDK 25 (Ghidra 12.2 requires `java.min=25`, and REA requires `javac`, so a JRE is not enough). Ghidra and the JDK are downloaded at build time with pinned SHA-256 checksums and verified. REA itself also refuses to start on a Node outside `^22.23.4 || ^24.22.1 || >=26.12.1`, which is why the base image stays on a 24.x that satisfies it.
+
+`rea-agents` is **not** a Pi extension: it connects as the stdio MCP server registered in [config/pi-mcp.json](config/pi-mcp.json), baked read-only to `/home/agent/.pi/agent/mcp.json`. `pi mcp list` shows it; `/mcp` in a session shows its tool count. The tool surface is scoped by `REA_MCP_TOOL_FAMILIES` in that file (`session,direct,enhanced,native,artifact,managed,firmware,uefi`); edit the file and rebuild to widen it. REA's own skill is copied to `~/.pi/agent/skills/reverse-engineer-anything` so the agent knows how to drive it.
+
+### Ghidra state: scratch vs. saved work
+
+Two directories, with different lifetimes on purpose:
+
+- **Scratch**, `/scratch/rea` (`REA_SCRATCH_DIR`). For every open target REA creates a private runtime directory under the MCP server's temp directory -- Ghidra's project plus a private `HOME`, temp, cache and config directory for the Ghidra JVM -- and removes the whole thing when the target is closed, so none of it is worth keeping. [config/pi-mcp.json](config/pi-mcp.json) simply exports `TMPDIR=${REA_SCRATCH_DIR}`, and it points at the Compose tmpfs that already holds the language and tool caches: Ghidra does heavy filesystem work, tmpfs is faster than a bind-mounted workspace (much faster on Docker Desktop for macOS), and concurrent sessions stay isolated because each runtime directory comes from `mkdtemp`. Two constraints: the path must not contain a dot-prefixed element (Ghidra refuses to load its plugin cache from one), and the directory has to exist, because REA creates its runtime directories inside it with `mkdtemp` and will not make the parent -- the entrypoint creates it. Since `/scratch` is memory-backed, a large analysis is charged against the container's memory limit along with its heap.
+
+- **Saved work**, `/home/agent/rea/ghidra-checkpoints` (Compose volume `rea-ghidra-state`). This is REA's *owned Program checkpoint* store and the reason analyses survive: enabling it makes REA save the analyzed Ghidra program once per target and restore it on later opens, so the agent's naming, comments, prototypes and data types accumulate across sessions and container restarts instead of being re-derived. Saves happen when initial analysis completes and when the target is closed; the store keeps a packed Ghidra program (`program-*.gzf`), keyed by the target's SHA-256 plus the analysis profile, alongside a manifest with its own hash.
+
+Practical consequences of that design, worth knowing before relying on it:
+
+- Persistence follows the **bytes of the target**, not a project folder. Rebuild the binary and you get a fresh analysis; the old checkpoint stays for the old hash.
+- Stock ELF/PE/Mach-O imports only. Checkpoint mode is mutually exclusive with analysis overrides (`REA_GHIDRA_LANGUAGE_ID`, `REA_GHIDRA_DISABLED_ANALYZERS`, seeds) and with existing-project mode, by REA's own configuration rules.
+- Edits made after the last save are lost if the process is cancelled or killed; a half-finished initial analysis cannot be resumed.
+- Concurrent sessions on one target are serialized with a lease; a session whose checkpoint was superseded is told its edits were not saved rather than silently overwritten.
+- Ghidra itself is always launched `-readOnly`, so nothing ever writes into a `.gpr`. The `.gzf` files in the checkpoint store are ordinary packed Ghidra programs, so a human can import one into a Ghidra project to look at what the agent saved. The reverse direction (feed the agent a project you built in the GUI) is `REA_GHIDRA_PROJECT_PATH`, which is deliberately not enabled here: it is read-only input, it turns database mutation off, and it cannot be combined with checkpoints.
+
+The store has to be writable by the uid REA runs as (1001): inside it REA creates one private `0700` directory per target, owned by itself, and refuses to use one it does not own. That is why the mount is a named volume -- it is seeded from the image directory and keeps uid 1001 ownership, whereas a host directory's ownership on macOS depends on Docker Desktop's file-sharing mode. The entrypoint creates the store `0700` at startup and logs a warning when it cannot.
+
+### Checking it by hand
+
+Nothing in the image build or CI probes this stack; if it is misconfigured it simply fails when used. From inside a running container:
+
+```bash
+rea doctor --provider ghidra        # JDK, Ghidra install, bridge prerequisites
+pi mcp list                         # the rea server, as configured for Pi
+```
+
+A real `open_binary` of some ELF is the actual proof, because a Ghidra analysis is what pays for `analyzeHeadless` startup; `rea doctor` only checks prerequisites, and an unscoped `rea doctor` also audits engines this image does not ship.
+
+---
+
 ## Network policy in detail
 
 ### Sandbox network flow (pi-sandbox)
@@ -451,7 +503,7 @@ Because network and tool enforcement live in Pi extensions rather than infrastru
 - If pi-sandbox fails to load, Bash runs unsandboxed. Mitigations: the policy files are baked in and re-rendered read-only at startup, and the stack should be treated as unhealthy if the sandbox substrate is missing (the healthcheck probes bubblewrap directly).
 - The Pi process itself (model calls, fetch tools, extensions) is not OS-sandboxed and has normal container egress.
 - On Kubernetes, bwrap needs unprivileged user namespaces on the node: `seccompProfile.type: Unconfined` on the pod, `appArmorProfile.type: Unconfined` (or a bwrap AppArmor profile) on AppArmor-enforcing nodes, and `kernel.apparmor_restrict_unprivileged_userns=0` on the node itself. The container keeps no capabilities, no privilege escalation, and uid 1001; procfs inside each sandbox comes from `enableWeakerNestedSandbox` in `config/sandbox.json`. Weaker mode binds the container's `/proc` into sandboxes instead of mounting a fresh one, so sandboxed Bash can see the container's process table -- the outer container is the boundary that matters. The container healthcheck fails if sandboxing is broken.
-- With an immutable rootfs, mount the writable things the runtime actually needs: the workspace, and a memory `emptyDir` at `/scratch` (`{ medium: Memory }`), which is pi-sandbox's writable scratch directory and the equivalent of the Compose tmpfs. pi-sandbox's per-command temp root lives under the container's own temp directory, so `/tmp` must also be a memory `emptyDir` on a read-only rootfs; nothing else in the image writes to it.
+- With an immutable rootfs, mount the writable things the runtime actually needs: the workspace, and a memory `emptyDir` at `/scratch` (`{ medium: Memory }`), which is pi-sandbox's writable scratch directory, the cache root for the language toolchains, and where REA builds Ghidra analyses. pi-sandbox's per-command temp root lives under the container's own temp directory, so `/tmp` must also be a memory `emptyDir` on a read-only rootfs. REA needs no home-directory mount of its own: it gives the Ghidra JVM a private `HOME` and config directory inside each analysis's runtime directory, so the only thing to persist is its checkpoint store at `/home/agent/rea` (see "Reverse engineering (REA + Ghidra)").
 
 ---
 

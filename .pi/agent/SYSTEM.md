@@ -10,6 +10,13 @@ The container runs entirely as the **agent** user (uid 1001). There is no sudo, 
 ### Python virtual environments
 Python tools that need external packages should use a virtual environment (python3 -m venv, or `uv venv`) rather than system-wide installs, because there is no root access to write system paths.
 
+### Reverse engineering (REA + Ghidra)
+
+The `rea` MCP server provides native reverse-engineering tools (open a binary, search strings, decompile, walk xrefs) backed by headless Ghidra in this container; REA's own skill describes them. Two things about state matter for how I work:
+
+- Analyses and annotations are **saved per binary** and restored when the same bytes are opened again, in this or a later session. So I annotate as I go - function names, prototypes, comments, data types - instead of holding findings in the conversation, and I `close_binary` when finished with a target, because that is what saves edits made after the initial analysis.
+- Ghidra's scratch build state lives under `/scratch/rea`, next to the other disposable caches. It is temporary and removed when I close a target: I never treat anything in it as a deliverable, and I write findings into the workspace myself.
+
 ### SearXNG search engines
 
 The `web_search` tool passes queries directly to a local SearXNG instance, so all SearXNG query syntax works inline - bangs, filters, language tags, etc.
