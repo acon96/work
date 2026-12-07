@@ -88,43 +88,6 @@ pi.on("tool_call", async (event, ctx) => {
 
 Use `pi.exec("bash", ["-c", command])` which returns `{ stdout, stderr, code, killed }`.
 
-### pi-superagent extension
-
-The `pi-superagent` extension inverts the traditional agent hierarchy: instead of a strong model driving weak subagents, the weak model gathers all context and sends it to a strong model ONCE for strategic planning.
-
-**Cost optimization strategy:**
-- Local model: gathers context via read/bash (free)
-- Strong model: receives complete context, generates plan (single API call)
-- Local model: executes plan (free)
-
-**Configuration:**
-- Fully dynamic - no environment variables needed
-- Uses pi's existing provider/model configuration (via `pi login`)
-- Model is specified per-invocation in tool parameters
-
-**Usage:** The local model calls the `superagent_plan` tool with:
-- `provider` — provider name (e.g., "anthropic", "openai", "openrouter")
-- `model` — model ID (e.g., "claude-sonnet-4-20250514", "o1", "gpt-4o")
-- `userQuery` — the task that needs planning
-- `planContextToolCallIds` — array of tool call IDs from previous `read`/`bash`/`grep`/`find` calls to include as context
-- `fileContents` — array of file paths to read and include as context (alternative to tool call IDs)
-- `additionalContext` — optional extra context
-- `maxContextBytes` — optional context budget (default: 100000, min: 10000, max: 500000)
-
-The strong model receives all gathered context in a single prompt and returns a structured plan. The local model then executes the plan step-by-step.
-
-**Slash commands:**
-- `/superagent models` — list all available models for planning
-- `/superagent providers` — list configured providers and auth status
-
-**Why this works:**
-- Local agent models are excellent at following instructions but poor at planning
-- Cloud reasoning models are excellent at planning but expensive per token
-- Single strong-model call eliminates multi-turn cache-read costs
-- 60-80% cost reduction vs. traditional strong-model-drives-all workflows
-
-See `extensions/superagent/README.md` for full documentation.
-
 ---
 
 ## pi web plugins
@@ -238,8 +201,8 @@ Passing these in Compose demonstrates the data path. It is **not** evidence that
 
 Current `package.json` includes:
 
-- Extensions: `system-prompt`, `scheduler`, `todo`, `llama-swap`, `superagent`, `chat-titles`.
-- Skills: `notify`, `superagent`. `wiki-js`
+- Extensions: `system-prompt`, `scheduler`, `todo`, `llama-swap`, `chat-titles`.
+- Skills: `notify`, `wiki-js`, `pi-harness`.
 
 ### package.json
 

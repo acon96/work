@@ -60,20 +60,62 @@ interface TaskDefinition {
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 /**
+ * Validate a 5-field standard cron expression (minute hour dom month dow).
+ * Rejects newlines, extra fields, and any characters outside standard cron syntax
+ * so untrusted input cannot inject commands into the crontab file.
+ */
+const CRON_FIELD_PATTERNS: RegExp[] = [
+  /^(?:\*|[0-5]?\d(?:-[0-5]?\d)?)(?:\/[1-9]\d*)?(?:,(?:\*|[0-5]?\d(?:-[0-5]?\d)?)(?:\/[1-9]\d*)?)*$/,
+  /^(?:\*|(?:[01]?\d|2[0-3])(?:-(?:[01]?\d|2[0-3]))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:[01]?\d|2[0-3])(?:-(?:[01]?\d|2[0-3]))?)(?:\/[1-9]\d*)?)*$/,
+  /^(?:\*|(?:[1-9]|[12]\d|3[01])(?:-(?:[1-9]|[12]\d|3[01]))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:[1-9]|[12]\d|3[01])(?:-(?:[1-9]|[12]\d|3[01]))?)(?:\/[1-9]\d*)?)*$/,
+  /^(?:\*|(?:[1-9]|1[0-2])(?:-(?:[1-9]|1[0-2]))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:[1-9]|1[0-2])(?:-(?:[1-9]|1[0-2]))?)(?:\/[1-9]\d*)?)*$/,
+  /^(?:\*|[0-7](?:-[0-7])?)(?:\/[1-9]\d*)?(?:,(?:\*|[0-7](?:-[0-7])?)(?:\/[1-9]\d*)?)*$/,
+];
+
+function isValidCron(expr: string): boolean {
+  if (/[\r\n]/.test(expr)) return false;
+  const fields = expr.trim().split(/\s+/);
+  if (fields.length !== 5) return false;
+  return fields.every((field, idx) => CRON_FIELD_PATTERNS[idx].test(field));
+}
+
+function sanitizeCommentValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function resolveWorkspacePromptFile(promptFile: string): { path?: string; error?: string } {
+  const cleaned = sanitizeCommentValue(promptFile);
+  if (!cleaned) {
+    return { error: "promptFile cannot be empty." };
+  }
+  const workspaceRoot = "/workspace";
+  const resolved = path.resolve(workspaceRoot, cleaned);
+  if (resolved !== workspaceRoot && !resolved.startsWith(`${workspaceRoot}/`)) {
+    return { error: `promptFile '${promptFile}' must be inside ${workspaceRoot}.` };
+  }
+  return { path: resolved };
+}
+
+/**
  * Parse interval string (e.g., "5m", "2h", "30s") to cron syntax.
- * Returns null if input is invalid or return as-is if it's already valid cron syntax.
+ * Returns null if input is invalid or not a valid 5-field cron expression.
  */
 function intervalToCron(input: string): string | null {
-  // If it contains spaces, assume it's cron syntax
-  if (input.includes(" ")) {
-    return input; // Pass through as-is (validated later)
+  const trimmed = input.trim();
+  if (/[\r\n]/.test(trimmed)) return null;
+
+  // If it contains spaces, validate it strictly as a 5-field cron expression
+  if (trimmed.includes(" ")) {
+    const normalized = trimmed.split(/\s+/).join(" ");
+    return isValidCron(normalized) ? normalized : null;
   }
 
-  const match = input.match(/^(\d+)(s|m|h|d)?$/);
+  const match = trimmed.match(/^(\d+)(s|m|h|d)?$/);
   if (!match) return null;
 
   const [, num, unit = "s"] = match;
   const n = parseInt(num, 10);
+  if (n <= 0) return null;
 
   switch (unit) {
     case "s":
@@ -259,26 +301,30 @@ function writeCrontab(tasks: TaskDefinition[]): void {
   ];
 
   for (const task of tasks) {
-    lines.push(`# TASK: ${task.name}`);
+    if (!isValidCron(task.cron)) {
+      throw new Error(`Refusing to write invalid cron expression for task '${task.name}': ${task.cron}`);
+    }
+
+    lines.push(`# TASK: ${sanitizeCommentValue(task.name)}`);
     
     if (task.prompt) {
-      lines.push(`# PROMPT: ${task.prompt}`);
+      lines.push(`# PROMPT: ${sanitizeCommentValue(task.prompt)}`);
     }
     
     if (task.promptFile) {
-      lines.push(`# PROMPT_FILE: ${task.promptFile}`);
+      lines.push(`# PROMPT_FILE: ${sanitizeCommentValue(task.promptFile)}`);
     }
     
     if (task.tools) {
-      lines.push(`# TOOLS: ${task.tools}`);
+      lines.push(`# TOOLS: ${sanitizeCommentValue(task.tools)}`);
     }
     
     if (task.skills) {
-      lines.push(`# SKILLS: ${task.skills}`);
+      lines.push(`# SKILLS: ${sanitizeCommentValue(task.skills)}`);
     }
     
     if (task.model) {
-      lines.push(`# MODEL: ${task.model}`);
+      lines.push(`# MODEL: ${sanitizeCommentValue(task.model)}`);
     }
     
     if (task.ephemeralSession) {
@@ -423,7 +469,7 @@ export default function schedulerExtension(pi: ExtensionAPI) {
         }
 
         const task: TaskDefinition = {
-          name,
+          name: sanitizeCommentValue(name),
           prompt,
           cron,
           created_at: Date.now(),
@@ -588,15 +634,30 @@ export default function schedulerExtension(pi: ExtensionAPI) {
           prompt = validation.sanitized!;
         }
 
-        // Validate promptFile exists if provided
+        // Validate promptFile exists and is inside /workspace if provided
+        let resolvedPromptFile: string | undefined;
         if (promptFile) {
-          const filePath = path.isAbsolute(promptFile) ? promptFile : path.join("/workspace", promptFile);
-          if (!fs.existsSync(filePath)) {
+          const check = resolveWorkspacePromptFile(promptFile);
+          if (check.error || !check.path) {
+            return {
+              content: [{ type: "text", text: `Error: ${check.error}` }],
+              details: {},
+            };
+          }
+          if (!fs.existsSync(check.path)) {
             return { 
               content: [{ type: "text", text: `Error: promptFile '${promptFile}' does not exist.` }], 
               details: {} 
             };
           }
+          const realPath = fs.realpathSync(check.path);
+          if (realPath !== "/workspace" && !realPath.startsWith("/workspace/")) {
+            return {
+              content: [{ type: "text", text: `Error: promptFile '${promptFile}' resolves outside /workspace.` }],
+              details: {},
+            };
+          }
+          resolvedPromptFile = realPath;
         }
 
         // Validate interval or cron syntax
@@ -638,9 +699,9 @@ export default function schedulerExtension(pi: ExtensionAPI) {
         }
 
         const task: TaskDefinition = {
-          name,
+          name: sanitizeCommentValue(name),
           prompt,
-          promptFile,
+          promptFile: resolvedPromptFile,
           cron,
           created_at: Date.now(),
           tools,

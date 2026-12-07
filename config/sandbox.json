@@ -46,6 +46,7 @@
       "/home/agent/.pi/agent/models.json",
       "/home/agent/.pi/agent/web-search.json",
       "/home/agent/.pi/agent/extensions",
+      "/home/agent/.pi/scheduled/scheduler.crontab",
       "/app/node_modules"
     ],
     "denyMandatoryCwdFiles": false

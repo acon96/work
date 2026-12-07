@@ -233,7 +233,7 @@ pi-sandbox policy (the `pi-sandbox` package by carderne, not the unrelated `@eri
 - `network.allowedDomains` is the silent baseline (exact domains and `*.example.com` subdomain wildcards). pi-sandbox starts its runtime without a per-connection callback, so a destination outside the baseline is denied; the human prompt is a static scan of the command text for URLs. `strictAllowlist` is therefore irrelevant and kept only as documentation.
 - Convenience features that would widen the sandbox are switched off: `sshProxy`, `allowUnauthenticatedSocksProxy`, `allowSSHAgentSocket`, `allowLocalBinding`, `allowAllUnixSockets`, `allowBrowserProcess`.
 
-Sandboxed commands cannot write the effective config (it is in `denyWrite`), and `<cwd>/.pi/sandbox.json` -- pi-sandbox's project-level override, trusted automatically because `defaultProjectTrust: "always"` -- is denied as well, so a session cannot relax its own policy from inside the sandbox.
+Sandboxed commands cannot write the effective config (it is in `denyWrite`), and `<cwd>/.pi/sandbox.json` -- pi-sandbox's project-level override -- is denied as well (`defaultProjectTrust` is set to `"prompt"` in `.pi/agent/settings.json`), so a session cannot relax its own policy from inside the sandbox or silently trust an untrusted repository's override.
 
 ### config/pi-permission-system-config.json
 
@@ -267,7 +267,6 @@ Default git configuration for the `agent` user.  Copied into the container at `/
 | `scheduler`      | `extensions/scheduler/`            | `/task` command and `scheduler_task` tool; manage scheduled tasks via supercronic (cron for containers); persists to crontab file |
 | `todo`           | `extensions/todo/`                 | `todo` tool; persistent todo list (add / complete / delete / list)                                               |
 | `llama-swap`     | `extensions/llama-swap/`           | Llama-swap dynamic model discovery; field mapping from llama-swap metadata to pi model config                    |
-| `superagent`     | `extensions/superagent/`           | `superagent_plan` tool; weak-model-gathers, strong-model-plans hybrid; single strong-model call for strategic planning |
 | `chat-titles`    | `extensions/chat-titles/`          | Auto-names new sessions from their first prompt using `PI_TITLE_MODEL` (disabled when unset)                      |
 
 ### Off-the-shelf extensions (loaded via `package.json` dependencies + `packages` in settings)
@@ -340,7 +339,7 @@ scheduler_task({
   action: "schedule",
   name: "notification-check",
   promptFile: "tasks/check_and_notify.md",
-  skills: ["notify", "superagent"],
+  skills: ["notify"],
   ephemeralSession: true,
   interval: "1h"
 })
@@ -394,7 +393,6 @@ Skills are loaded from `skills/` (declared in `package.json` → `pi.skills`) an
 | Skill            | Location               | Purpose                                                                        |
 |------------------|------------------------|--------------------------------------------------------------------------------|
 | `notify`         | `skills/notify/`       | Send push notifications via ntfy.sh for background-triggered events            |
-| `superagent`     | `skills/superagent/`   | Guide for invoking the superagent planning workflow with strong models         |
 | `wiki-js`        | `skills/wiki-js/`      | Manage a Wiki.js instance through the `manage_wiki.py` unified CLI script       |
 | `pi-harness`     | `skills/pi-harness/`   | Reference map of pi.dev harness behavior, extension development, and SDK usage |
 
@@ -421,7 +419,7 @@ Filesystem side of the same jail:
 
 - **Writes** are confined to the session's current working directory and `/scratch`. Everything else is mounted read-only, so an outside write fails immediately with `Read-only file system` instead of prompting.
 - **`/scratch`** is the stable scratch space (memory-backed volume). `$TMPDIR` is also writable but points at a directory created for the current command and removed when it exits, so cross-command state belongs in `/scratch`, not `/tmp` (which stays read-only).
-- **Reads** are open across the container -- `/app`, `/etc`, `/usr`, the home directory -- because research needs them. `denyRead` masks `~/.pi/agent/auth.json`, `~/.git-credentials`, and `~/.ssh`.
+- **Reads** are open across the container -- `/app`, `/etc`, `/usr`, the home directory -- because research needs them. `denyRead` masks `~/.pi/agent/auth.json`
 - The policy files, the installed extension code, and pi-sandbox's project-level override (`<cwd>/.pi/sandbox.json`) are all in `denyWrite`, so a session cannot widen its own jail.
 
 `allowedDomains` is the silent baseline; keep it to the hosts used by scheduled/headless tasks and high-frequency operations. Every allowlisted domain is a potential exfiltration endpoint, so keep the list narrow.
@@ -441,7 +439,7 @@ What weaker mode costs: sandboxed Bash can enumerate the container's process tab
 pi-permission-system is the second gate and the only reviewer in this stack is the human: no `authorizerChain` is configured, so no model-backed reviewer (`pi-permission-model-judge`, `pi-auto-review`) ever runs.
 
 - `external_directory: "ask"` -- any read/write/edit or Bash path outside the session's CWD prompts in the session UI. This is what enforces per-workspace folder usage for Pi's native file tools, which the Bash sandbox does not cover.
-- `path` deny block -- `.env` variants, keys, `~/.ssh/*`, git credentials, and both security config files are denied across all tools at once, symlink-safe.
+- `path` deny block -- security config files are denied across all tools at once, symlink-safe.
 - Bash command patterns -- `deny` on `sudo` and `rm -rf /` patterns; everything else allowed (the OS sandbox governs what those commands can actually reach).
 
 ### Residual trust

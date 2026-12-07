@@ -69,8 +69,19 @@ prompt="$(jq -r '.prompt // empty' <<<"$task_json")"
 prompt_file="$(jq -r '.promptFile // empty' <<<"$task_json")"
 ephemeral="$(jq -r '.ephemeralSession // false' <<<"$task_json")"
 
-if [[ -n "$prompt_file" && "$prompt_file" != /* ]]; then
-    prompt_file="$WORKSPACE/$prompt_file"
+if [[ -n "$prompt_file" ]]; then
+    if [[ "$prompt_file" != /* ]]; then
+        prompt_file="$WORKSPACE/$prompt_file"
+    fi
+    resolved_prompt_file="$(realpath -e "$prompt_file" 2>/dev/null)" || {
+        log "prompt file does not exist: $prompt_file"
+        exit 64
+    }
+    if [[ "$resolved_prompt_file" != "$WORKSPACE" && "$resolved_prompt_file" != "$WORKSPACE/"* ]]; then
+        log "prompt file must be inside $WORKSPACE: $prompt_file"
+        exit 64
+    fi
+    prompt_file="$resolved_prompt_file"
 fi
 
 pi_args=(-p --approve --name "scheduled:${task_name}:${run_id}")

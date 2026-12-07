@@ -115,6 +115,9 @@ services:
     # visible in the deployment definition. No cap_add: nothing privileged runs
     # in this container.
     user: "1001:1001"
+    pids_limit: 512
+    mem_limit: 4g
+    cpus: 4.0
     cap_drop:
       - ALL
     security_opt:

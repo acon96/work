@@ -1,7 +1,7 @@
 {
   "defaultProvider": "llama-swap",
   "defaultModel": "qwen3.8-27b",
-  "defaultProjectTrust": "always",
+  "defaultProjectTrust": "prompt",
   "compaction": {
     "enabled": true,
     "reserveTokens": 32768,

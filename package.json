@@ -12,12 +12,10 @@
       "extensions/scheduler",
       "extensions/todo",
       "extensions/llama-swap",
-      "extensions/superagent",
       "extensions/chat-titles"
     ],
     "skills": [
       "skills/notify",
-      "skills/superagent",
       "skills/wiki-js",
       "skills/pi-harness"
     ]

@@ -22,11 +22,12 @@
       "~/.git-credentials": "deny",
       "~/.pi/agent/sandbox.json": "deny",
       "~/.pi/agent/extensions/pi-permission-system/config.json": "deny",
+      "~/.pi/scheduled/scheduler.crontab": "deny",
       "~/.pi/agent/web-search.json": "deny",
       "~/.pi/agent/settings.json": "deny",
       "~/.pi/agent/models.json": "deny"
     },
-    "mcp": { 
+    "mcp": {
       "*": "ask",
       "mcp_status": "allow",
       "mcp_list": "allow"
@@ -35,6 +36,7 @@
       "*": "allow",
       "sudo *": "deny",
       "rm -rf /*": "deny"
-    }
+    },
+    "scheduler_task": "ask"
   }
 }
