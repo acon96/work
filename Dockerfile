@@ -48,6 +48,7 @@ FROM node:24-slim
 # on Kubernetes nodes this may require an AppArmor profile for bwrap or
 # kernel.apparmor_restrict_unprivileged_userns=0.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        tini \
         bubblewrap \
         socat \
         ripgrep \
@@ -247,9 +248,11 @@ ENV PATH="/scratch/go/bin:${PATH}"
 # Outbound policy is enforced per-Bash-command by pi-sandbox (bubblewrap).
 USER agent
 
-# The entrypoint starts sessiond + supercronic, then execs the pi web server
-# as the agent user.
-ENTRYPOINT ["/entrypoint.sh"]
+# Run under tini as PID 1 so orphaned child processes (notably bwrap
+# invocations from pi-sandbox and healthcheck) are reaped instead of
+# accumulating as zombies. The entrypoint starts sessiond + supercronic,
+# then execs the pi web server as the agent user.
+ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]
 CMD ["pi-web-server"]
 
 # Pi Web default port (web server)
