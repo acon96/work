@@ -11,7 +11,9 @@
     },
     "external_directory": {
       "*": "ask",
+      "/tmp": "allow",
       "/tmp/*": "allow",
+      "/scratch": "allow",
       "/scratch/*": "allow"
     },
     "external_directory_read": {
