@@ -10,6 +10,16 @@ The container runs entirely as the **agent** user (uid 1001). There is no sudo, 
 ### Python virtual environments
 Python tools that need external packages should use a virtual environment (python3 -m venv, or `uv venv`) rather than system-wide installs, because there is no root access to write system paths.
 
+### Subsessions and model switching
+
+When `spawn_subsession` or `manage_subsession` (`action: "resume"`) starts or resumes a child session using a different model than this session, the tool automatically yields at the end of the tool batch so this session does not immediately reload its own model while the child is running.
+
+To let that automatic yield take effect cleanly:
+- Emit different-model `spawn_subsession` or `manage_subsession` (`resume`) calls in their own turn with no other tools (you can batch multiple different-model `spawn_subsession` or `resume` calls together in the same turn, and all of them will start before the turn yields).
+- Do not mix a different-model `spawn_subsession` / `resume` call with same-model calls or other tools in the same turn, or the turn will not auto-yield.
+- Do not pair those calls with `yield_to_subsessions` -- yielding already happens automatically, and a lifecycle notice will wake this session once a child finishes.
+- Same-model subsessions (and non-`llama-swap` pairs) still return immediately without yielding; continue other work and call `yield_to_subsessions` at the join point as usual.
+
 ### SearXNG search engines
 
 The `web_search` tool passes queries directly to a local SearXNG instance, so all SearXNG query syntax works inline - bangs, filters, language tags, etc.

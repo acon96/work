@@ -1,0 +1,245 @@
+diff --git a/src/server/sessions/piSessionService.ts b/src/server/sessions/piSessionService.ts
+index d466a83..6c8b99f 100644
+--- a/src/server/sessions/piSessionService.ts
++++ b/src/server/sessions/piSessionService.ts
+@@ -2356,7 +2356,13 @@ export class PiSessionService implements SessionRouteService {
+     if (this.hasActiveWork(child)) throw new Error("Subsession is already working");
+     const text = requirePromptText(prompt ?? "Continue your previous task from the current conversation and workspace state. Check any interrupted work before repeating it.");
+     void this.beginPromptSubmission(child, text, undefined, [], true, false).catch(() => undefined);
+-    return { sessionId, cwd, status: "working" };
++    const modelUsed = child.model;
++    return {
++      sessionId,
++      cwd,
++      status: "working",
++      ...(modelUsed === undefined ? {} : { model: modelSpecOf(modelUsed) }),
++    };
+   }
+ 
+   /** Archive a direct child using the same idle-only operation as the browser. */
+diff --git a/src/server/sessions/spawnSubsessionTool.integration.test.ts b/src/server/sessions/spawnSubsessionTool.integration.test.ts
+index 1a50985..7ef317d 100644
+--- a/src/server/sessions/spawnSubsessionTool.integration.test.ts
++++ b/src/server/sessions/spawnSubsessionTool.integration.test.ts
+@@ -164,4 +164,56 @@ describe("yield_to_subsessions Pi agent-loop integration", () => {
+     expect(result.streamFn).toHaveBeenCalledTimes(2);
+     expect(result.messages.at(-1)).toMatchObject({ role: "assistant" });
+   });
++
++  it("terminates a batch of multiple llama-swap model-switching spawn_subsession calls after one provider call", async () => {
++    let spawned = 0;
++    const spawn = vi.fn<SubsessionToolDeps["spawn"]>(() => Promise.resolve({
++      sessionId: `child-${String(++spawned)}`,
++      cwd: "/workspace",
++      model: "llama-swap/qwen3.8-27b:instruct",
++    }));
++    const deps: SubsessionToolDeps = {
++      spawn,
++      stop: vi.fn(() => Promise.reject(new Error("unused"))),
++      resume: vi.fn(() => Promise.reject(new Error("unused"))),
++      archive: vi.fn(() => Promise.reject(new Error("unused"))),
++      list: vi.fn(() => Promise.resolve([])),
++      join: vi.fn(() => Promise.resolve({ subsessions: [], completions: [] })),
++      check: vi.fn(() => Promise.reject(new Error("unused"))),
++      read: vi.fn(() => Promise.reject(new Error("unused"))),
++    };
++    const spawnDefinition = createSubsessionToolDefinitions("/workspace", deps)
++      .find(({ name }) => name === "spawn_subsession");
++    if (spawnDefinition === undefined) throw new Error("missing spawn_subsession");
++
++    const ctx = stubExtensionToolContext({
++      sessionManager: {
++        getSessionId: () => "parent-1",
++        getSessionFile: () => "/sessions/parent-1.jsonl",
++      },
++      model: { provider: "llama-swap", id: "qwen3.8-27b" },
++    });
++    const streamFn = streamSequence([
++      message("toolUse", [
++        { type: "toolCall", id: "spawn-1", name: "spawn_subsession", arguments: { prompt: "task 1", model: "llama-swap/qwen3.8-27b:instruct" } },
++        { type: "toolCall", id: "spawn-2", name: "spawn_subsession", arguments: { prompt: "task 2", model: "llama-swap/qwen3.8-27b:instruct" } },
++      ]),
++      message("stop", [{ type: "text", text: "should not run" }]),
++    ]);
++    const events: AgentEvent[] = [];
++
++    const messages = await runAgentLoop(
++      [{ role: "user", content: "delegate", timestamp: 0 }],
++      { messages: [], tools: [wrapDefinition(spawnDefinition, ctx)] },
++      { model, convertToLlm: (agentMessages) => agentMessages.filter(isLlmMessage) },
++      (event) => { events.push(event); },
++      undefined,
++      streamFn,
++    );
++
++    expect(spawn).toHaveBeenCalledTimes(2);
++    expect(streamFn).toHaveBeenCalledTimes(1);
++    expect(events.slice(-2).map(({ type }) => type)).toEqual(["turn_end", "agent_end"]);
++    expect(messages.filter((m) => m.role === "toolResult")).toHaveLength(2);
++  });
+ });
+diff --git a/src/server/sessions/spawnSubsessionTool.test.ts b/src/server/sessions/spawnSubsessionTool.test.ts
+index 02090d8..5a20429 100644
+--- a/src/server/sessions/spawnSubsessionTool.test.ts
++++ b/src/server/sessions/spawnSubsessionTool.test.ts
+@@ -495,4 +495,68 @@ describe("createSubsessionToolDefinitions", () => {
+     await expect(readTool.execute("call-9", { sessionId: "child-9" }, undefined, undefined, ctxFor("parent-1", undefined)))
+       .rejects.toThrow("not one of your subsessions");
+   });
++
++  describe("llama-swap auto-yield", () => {
++    const llamaModelA = { provider: "llama-swap", id: "qwen3.8-27b" };
++    const llamaModelB = "llama-swap/qwen3.8-27b:instruct";
++
++    it("auto-yields spawn_subsession when parent and child use different llama-swap models", async () => {
++      const spawn = vi.fn(() => Promise.resolve({ sessionId: "child-ls", cwd: "/repos/a", model: llamaModelB }));
++      const { spawn: spawnTool } = tools({ spawn });
++
++      const result = await spawnTool.execute("call-ls-1", { prompt: "work", model: llamaModelB }, undefined, undefined, ctxFor("parent-1", undefined, llamaModelA));
++
++      expect(result.terminate).toBe(true);
++      expect(firstText(result.content)).toContain("Automatically yielding this run");
++      expect(firstText(result.content)).toContain(llamaModelB);
++    });
++
++    it("auto-yields spawn_subsession when only one side uses llama-swap and models differ", async () => {
++      const spawn = vi.fn(() => Promise.resolve({ sessionId: "child-ls-2", cwd: "/repos/a", model: llamaModelB }));
++      const { spawn: spawnTool } = tools({ spawn });
++
++      const result = await spawnTool.execute("call-ls-2", { prompt: "work", model: llamaModelB }, undefined, undefined, ctxFor("parent-1", undefined, dispatchModel));
++
++      expect(result.terminate).toBe(true);
++    });
++
++    it("does not auto-yield spawn_subsession when parent and child share the same llama-swap model", async () => {
++      const spawn = vi.fn(() => Promise.resolve({ sessionId: "child-same", cwd: "/repos/a", model: "llama-swap/qwen3.8-27b" }));
++      const { spawn: spawnTool } = tools({ spawn });
++
++      const result = await spawnTool.execute("call-ls-same", { prompt: "work" }, undefined, undefined, ctxFor("parent-1", undefined, llamaModelA));
++
++      expect(result.terminate).toBeUndefined();
++      expect(firstText(result.content)).toContain("Continue other work");
++    });
++
++    it("does not auto-yield spawn_subsession when neither side uses llama-swap", async () => {
++      const spawn = vi.fn(() => Promise.resolve({ sessionId: "child-cloud", cwd: "/repos/a", model: "openai/gpt-5" }));
++      const { spawn: spawnTool } = tools({ spawn });
++
++      const result = await spawnTool.execute("call-cloud", { prompt: "work", model: "openai/gpt-5" }, undefined, undefined, ctxFor("parent-1", undefined, dispatchModel));
++
++      expect(result.terminate).toBeUndefined();
++    });
++
++    it("auto-yields manage_subsession resume when child uses a different llama-swap model", async () => {
++      const resume = vi.fn(() => Promise.resolve({ sessionId: "child-ls", cwd: "/repos/a", status: "working" as const, model: llamaModelB }));
++      const { manage } = tools({ resume });
++
++      const result = await manage.execute("call-resume-ls", { action: "resume", sessionId: "child-ls", prompt: "next" }, undefined, undefined, ctxFor("parent-1", undefined, llamaModelA));
++
++      expect(result.terminate).toBe(true);
++      expect(firstText(result.content)).toContain("Automatically yielding this run");
++      expect(firstText(result.content)).toContain(llamaModelB);
++    });
++
++    it("does not auto-yield manage_subsession resume when models match", async () => {
++      const resume = vi.fn(() => Promise.resolve({ sessionId: "child-same", cwd: "/repos/a", status: "working" as const, model: "llama-swap/qwen3.8-27b" }));
++      const { manage } = tools({ resume });
++
++      const result = await manage.execute("call-resume-same", { action: "resume", sessionId: "child-same" }, undefined, undefined, ctxFor("parent-1", undefined, llamaModelA));
++
++      expect(result.terminate).toBeUndefined();
++    });
++  });
+ });
+diff --git a/src/server/sessions/spawnSubsessionTool.ts b/src/server/sessions/spawnSubsessionTool.ts
+index c628569..86b982b 100644
+--- a/src/server/sessions/spawnSubsessionTool.ts
++++ b/src/server/sessions/spawnSubsessionTool.ts
+@@ -45,6 +45,8 @@ export interface SubsessionSummary {
+   sessionId: string;
+   cwd: string;
+   status: SubsessionStatus;
++  /** Model the child session runs with, as `provider/id`; absent when unknown. */
++  model?: string;
+ }
+ 
+ /** Quick glance at a subsession: status plus its most recent assistant output. */
+@@ -165,6 +167,19 @@ const ReadSubsessionParams = Type.Object({
+   })),
+ });
+ 
++const LLAMA_SWAP_PROVIDER = "llama-swap";
++
++function isLlamaSwapSpec(spec: string | undefined): boolean {
++  return spec !== undefined && spec.startsWith(`${LLAMA_SWAP_PROVIDER}/`);
++}
++
++function shouldAutoYieldForLlamaSwap(parentModel: SpawnSubsessionModel | undefined, childModelSpec: string | undefined): boolean {
++  if (parentModel === undefined || childModelSpec === undefined) return false;
++  const parentSpec = `${parentModel.provider}/${parentModel.id}`;
++  if (parentSpec === childModelSpec) return false;
++  return parentModel.provider === LLAMA_SWAP_PROVIDER || isLlamaSwapSpec(childModelSpec);
++}
++
+ function statusLine(summary: SubsessionSummary): string {
+   return `- ${summary.sessionId} [${summary.status}] in ${summary.cwd}`;
+ }
+@@ -235,8 +250,8 @@ export function createSubsessionToolDefinitions(spawningCwd: string, deps: Subse
+   const spawnTool = defineTool<typeof SpawnSubsessionParams, SpawnSubsessionResult>({
+     name: "spawn_subsession",
+     label: "Spawn subsession",
+-    description: "Start a tracked child session in this session's working directory to carry out part of the current task and return immediately. Automatic notices report only that it became idle or errored, not task completion or output. Inspect output with check_subsession or read_subsession; use send_session_message for communication with children or independent sessions.",
+-    promptSnippet: "spawn_subsession: tracked child work in this workspace; automatic lifecycle notices, explicit output inspection",
++    description: "Start a tracked child session in this session's working directory to carry out part of the current task and return immediately. Automatic notices report only that it became idle or errored, not task completion or output. Inspect output with check_subsession or read_subsession; use send_session_message for communication with children or independent sessions. When the child runs a different model than this session and either side uses llama-swap, this tool automatically yields at the end of the tool batch so llama-swap does not thrash between models; emit those spawn_subsession calls together with no other tools in that turn.",
++    promptSnippet: "spawn_subsession: tracked child work in this workspace; automatic lifecycle notices, explicit output inspection; auto-yields on llama-swap model switch",
+     parameters: SpawnSubsessionParams,
+     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+       const parentSessionId = ctx.sessionManager.getSessionId();
+@@ -252,6 +267,13 @@ export function createSubsessionToolDefinitions(spawningCwd: string, deps: Subse
+         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+       });
+       const modelNote = result.model === undefined ? "" : ` using model ${result.model}`;
++      if (shouldAutoYieldForLlamaSwap(ctx.model, result.model)) {
++        return {
++          content: [{ type: "text", text: `Started tracked subsession ${result.sessionId} in ${result.cwd}${modelNote}. Automatically yielding this run to avoid llama-swap model thrashing; a lifecycle notice will wake you when it finishes.` }],
++          details: result,
++          terminate: true,
++        };
++      }
+       return {
+         content: [{ type: "text", text: `Started tracked subsession ${result.sessionId} in ${result.cwd}${modelNote}. Continue other work, then join with yield_to_subsessions; do not poll.` }],
+         details: result,
+@@ -321,8 +343,8 @@ export function createSubsessionToolDefinitions(spawningCwd: string, deps: Subse
+   const manageTool = defineTool<typeof ManageSubsessionParams, SubsessionSummary | { sessionId: string; archived: true }>({
+     name: "manage_subsession",
+     label: "Manage subsession",
+-    description: "Manage a direct child created by this session; not unrelated sessions or grandchildren. All actions preserve the parent-child relationship. stop interrupts the current run without persistently pausing it; a later resume or message can start it again. resume continues the same conversation, optionally with a prompt, and rejects a working child. archive preserves history and requires an idle child; stop it first if needed. prompt is allowed only with resume.",
+-    promptSnippet: "manage_subsession: stop, resume, or archive a direct child; prompt is resume-only",
++    description: "Manage a direct child created by this session; not unrelated sessions or grandchildren. All actions preserve the parent-child relationship. stop interrupts the current run without persistently pausing it; a later resume or message can start it again. resume continues the same conversation, optionally with a prompt, and rejects a working child; when the child runs a different model than this session and either side uses llama-swap, resume automatically yields at the end of the tool batch so llama-swap does not thrash between models. archive preserves history and requires an idle child; stop it first if needed. prompt is allowed only with resume.",
++    promptSnippet: "manage_subsession: stop, resume, or archive a direct child; prompt is resume-only; resume auto-yields on llama-swap model switch",
+     parameters: ManageSubsessionParams,
+     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+       if (params.action !== "resume" && params.prompt !== undefined) throw new Error("prompt is only supported with the resume action");
+@@ -338,6 +360,14 @@ export function createSubsessionToolDefinitions(spawningCwd: string, deps: Subse
+         }
+         case "resume": {
+           const result = await deps.resume(parentSessionId, params.sessionId, params.prompt, parentSessionFile);
++          if (shouldAutoYieldForLlamaSwap(ctx.model, result.model)) {
++            const modelNote = result.model === undefined ? "" : ` using model ${result.model}`;
++            return {
++              content: [{ type: "text", text: `Resumed subsession ${result.sessionId} [${result.status}] in ${result.cwd}${modelNote}. Automatically yielding this run to avoid llama-swap model thrashing; a lifecycle notice will wake you when it finishes.` }],
++              details: result,
++              terminate: true,
++            };
++          }
+           return {
+             content: [{ type: "text", text: `Resumed subsession ${result.sessionId} [${result.status}] in ${result.cwd}.` }],
+             details: result,
+@@ -362,6 +392,7 @@ export function createSubsessionToolDefinitions(spawningCwd: string, deps: Subse
+     promptSnippet: "yield_to_subsessions: collect lifecycle notices or end the run until a notice arrives; call alone and last",
+     promptGuidelines: [
+       "After calling spawn_subsession, continue independent work, then call yield_to_subsessions alone and last at the join point. It returns unread lifecycle notices now or ends the run until a notice arrives; do not poll. Notices report idle/error, not task completion or output. Use check_subsession or read_subsession for output, and send_session_message for communication with children or independent sessions.",
++      "When spawning or resuming subsessions with a different model and either this session or the child uses llama-swap, spawn_subsession and manage_subsession (resume) automatically yield at the end of the tool batch so llama-swap does not unload and reload models back and forth. Put those different-model calls in their own turn with no other tools (you may still batch multiple different-model spawn_subsession or resume calls together in that turn), and do not add yield_to_subsessions alongside them.",
+     ],
+     parameters: YieldToSubsessionsParams,
+     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {

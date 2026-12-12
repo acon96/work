@@ -1,12 +1,11 @@
-# -- pi-web (rebuilt from upstream source with local patch) --------------------
-# patches/pi-web-request-storm.patch is a source-level patch: it changes
-# TypeScript under src/client and pi-web-plugins, and the published tarball
-# ships only the compiled dist. Shipping the fix therefore means rebuilding
-# pi-web from the source of the exact version pinned in package.json.
-# The produced dist is a drop-in replacement for the published one: same file
-# set, with the patched client chunks as the only difference (verified below in
-# the main stage). Bumping @jmfederico/pi-web in package.json is enough to
-# rebuild this stage; the patch must still apply to the new tag.
+# -- pi-web (rebuilt from upstream source with local patches) -----------------
+# Local patches under patches/ are source-level patches against pi-web's
+# TypeScript sources, and the published tarball ships only the compiled dist.
+# Shipping these changes therefore means rebuilding pi-web from the source of
+# the exact version pinned in package.json. The produced dist is a drop-in
+# replacement for the published one (verified below in the main stage). Bumping
+# @jmfederico/pi-web in package.json is enough to rebuild this stage; all
+# patches must still apply to the new tag.
 FROM node:24-slim AS pi-web-build
 # git to fetch the tag, build-essential/python3 for the native install script of
 # node-pty (an optional dependency npm would otherwise skip silently).
@@ -28,8 +27,9 @@ RUN PI_WEB_VERSION="$(node -p "require('/tmp/work-package.json').dependencies['@
  && git clone --depth 1 --single-branch --branch "v${PI_WEB_VERSION}" https://github.com/jmfederico/pi-web.git /build \
  && rm -rf /build/.git
 WORKDIR /build
-COPY patches/pi-web-request-storm.patch /build/patches/
-RUN git apply --verbose patches/pi-web-request-storm.patch
+COPY patches/pi-web-request-storm.patch patches/pi-web-subsession-auto-yield.patch /build/patches/
+RUN git apply --verbose patches/pi-web-request-storm.patch \
+ && git apply --verbose patches/pi-web-subsession-auto-yield.patch
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund 2>&1 && npm run build 2>&1
 
 # -- base ---------------------------------------------------------------------
@@ -156,14 +156,15 @@ RUN npm install --omit=dev --no-audit --no-fund 2>&1
 # into dist/pi-web-plugins.
 COPY --from=pi-web-build /build/dist /app/node_modules/@jmfederico/pi-web/dist
 # Fail the build rather than ship a half-applied swap: the replaced dist must
-# belong to the pinned version, and it must actually carry the patch (this
-# string only exists in the patched refresh-batch code).
+# belong to the pinned version, and it must actually carry every local patch.
 RUN INSTALLED_PI_WEB_VERSION="$(jq -r .version /app/node_modules/@jmfederico/pi-web/package.json)" \
  && PINNED_PI_WEB_VERSION="$(jq -r '.dependencies["@jmfederico/pi-web"]' /app/package.json)" \
  && test "${INSTALLED_PI_WEB_VERSION}" = "${PINNED_PI_WEB_VERSION}" \
     || { echo "pi-web version mismatch: installed ${INSTALLED_PI_WEB_VERSION}, pinned ${PINNED_PI_WEB_VERSION}"; exit 1; } \
  && grep -rq "concurrency must be a positive integer" /app/node_modules/@jmfederico/pi-web/dist/client \
     || { echo "pi-web dist does not contain the request-storm patch"; exit 1; } \
+ && grep -q "shouldAutoYieldForLlamaSwap" /app/node_modules/@jmfederico/pi-web/dist/server/sessions/spawnSubsessionTool.js \
+    || { echo "pi-web dist does not contain the subsession auto-yield patch"; exit 1; } \
  && echo "pi-web ${INSTALLED_PI_WEB_VERSION} dist replaced with patched build"
 # pi-web ships the relays Pi package inside its tarball and its session daemon
 # auto-installs it into the agent profile at startup (relays = remote/mobile
