@@ -73,6 +73,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         lsof \
     && rm -rf /var/lib/apt/lists/*
 
+# Sandboxed commands inherit the highest OOM victim preference; Pi services do not.
+RUN mv /usr/bin/bwrap /usr/bin/bwrap.real
+COPY scripts/bwrap.sh /usr/bin/bwrap
+RUN chmod 0755 /usr/bin/bwrap
+
 # install kubectl
 RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
     && install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl \

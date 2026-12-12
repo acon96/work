@@ -82,6 +82,16 @@ function buildDegradedPrompt(): string {
 The pi-sandbox policy file (~/.pi/agent/sandbox.json) could not be read. Assume Bash network access is restricted to an unknown baseline and that only the working directory is writable; ask the user before relying on any specific domain or path.`.trim();
 }
 
+function buildCurrentModelPrompt(
+	model: { provider: string; id: string } | undefined,
+): string | null {
+	if (!model) return null;
+	const spec = `${model.provider}/${model.id}`;
+	return `### Current session model
+
+This session is currently running on \`${spec}\`. To spawn a subsession on the same model without causing a \`llama-swap\` model swap, omit the \`model\` parameter (which inherits \`${spec}\`) or pass \`${spec}\` explicitly.`.trim();
+}
+
 // -- extension ----------------------------------------------------------------
 
 function buildEnvironmentPromptFromConfig(): string {
@@ -100,12 +110,16 @@ function buildEnvironmentPromptFromConfig(): string {
 }
 
 export default function (pi: ExtensionAPI) {
-	pi.on("before_agent_start", async (event) => {
-		const envPrompt = buildEnvironmentPromptFromConfig();
+	pi.on("before_agent_start", async (event, ctx) => {
+		const sections = [buildEnvironmentPromptFromConfig()];
+		const modelPrompt = buildCurrentModelPrompt(ctx.model);
+		if (modelPrompt) {
+			sections.push(modelPrompt);
+		}
 		// Append after the existing system prompt so user-provided
 		// instructions (AGENTS.md, SYSTEM.md, etc.) take precedence.
 		return {
-			systemPrompt: event.systemPrompt + "\n\n" + envPrompt,
+			systemPrompt: event.systemPrompt + "\n\n" + sections.join("\n\n"),
 		};
 	});
 }

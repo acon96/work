@@ -35,6 +35,12 @@ So `config/sandbox.json` sets `enableWeakerNestedSandbox: true`, Sandbox Runtime
 
 What weaker mode costs: sandboxed Bash can enumerate the container's process table and read `/proc/<pid>/cmdline` and `environ` of the Pi process (same uid). That is process metadata -- pi keeps provider credentials in `~/.pi/agent/auth.json`, which `filesystem.denyRead` masks from every sandboxed command. Keep it that way: do not put API keys in the container environment, because process environments are readable. Running the image on a bare host (no container nesting) needs no change; the same bind works, and removing the flag there would restore a fresh procfs mount.
 
+### OOM victim preference
+
+The image installs a wrapper at `/usr/bin/bwrap` and keeps the original binary at `/usr/bin/bwrap.real`. Before executing bubblewrap with unchanged arguments, the wrapper sets its own `/proc/self/oom_score_adj` to `1000`. Bubblewrap and its child commands inherit this preference, making sandboxed agent commands preferred OOM victims over Pi Web, the session daemon, and other container services without changing those services' scores. Setting the score is best-effort: if procfs disallows the write, sandbox creation still proceeds without an error message.
+
+This is a victim-selection preference, not a memory limit or a guarantee that the container/pod survives. Cgroup group-OOM killing (`memory.oom.group=1`) or pod eviction can still terminate the whole workload.
+
 ### Human review of tool actions (pi-permission-system)
 
 pi-permission-system is the second gate and the only reviewer in this stack is the human: no `authorizerChain` is configured, so no model-backed reviewer (`pi-permission-model-judge`, `pi-auto-review`) ever runs.
