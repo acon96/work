@@ -1,5 +1,7 @@
 {
+  "installationName": "Work",
   "pathAccess": {
     "allowedPaths": ["/home/agent/.pi/scheduled"]
-  }
+  },
+  "quietMode": true
 }
